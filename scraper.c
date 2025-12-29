@@ -110,6 +110,9 @@ static void parse_html(WebPage *page, const char *html_content) {
     xmlChar *xpath_images = (xmlChar *)"//img";
     xmlChar *xpath_text = (xmlChar *)"//body//text()";
 
+    // Clean up HTML content by removing unwanted tags
+    // This is a bit of a hack because libxml2's HTML parser is lenient, but we want to manipulate the DOM before extracting text.
+
     doc = htmlReadMemory(html_content, strlen(html_content), page->url, NULL, HTML_PARSE_NOERROR | HTML_PARSE_NOWARNING);
     if (doc == NULL) {
         fprintf(stderr, "Failed to parse HTML\n");
@@ -121,6 +124,22 @@ static void parse_html(WebPage *page, const char *html_content) {
         fprintf(stderr, "Failed to create XPath context\n");
         xmlFreeDoc(doc);
         return;
+    }
+
+    // Remove unwanted nodes
+    const char *unwanted_xpaths[] = {
+        "//script", "//style", "//header", "//footer", "//nav", "//noscript", "//iframe", "//svg", "//path"
+    };
+
+    for (int i = 0; i < sizeof(unwanted_xpaths) / sizeof(unwanted_xpaths[0]); ++i) {
+        xmlXPathObjectPtr unwanted = xmlXPathEvalExpression((xmlChar *)unwanted_xpaths[i], context);
+        if (unwanted && !xmlXPathNodeSetIsEmpty(unwanted->nodesetval)) {
+            for (int j = 0; j < unwanted->nodesetval->nodeNr; ++j) {
+                xmlUnlinkNode(unwanted->nodesetval->nodeTab[j]);
+                xmlFreeNode(unwanted->nodesetval->nodeTab[j]);
+            }
+        }
+        if (unwanted) xmlXPathFreeObject(unwanted);
     }
 
     // Extract title
@@ -484,6 +503,14 @@ int main(int argc, char *argv[]) {
         } else if (strcmp(argv[i], "-format") == 0 && i + 1 < argc) {
             output_format = argv[++i];
         }
+    }
+
+    if (strcmp(user_agent, "chrome") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    } else if (strcmp(user_agent, "firefox") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0";
+    } else if (strcmp(user_agent, "edge") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0";
     }
 
     WebPage *page = scrape_page(url, user_agent);

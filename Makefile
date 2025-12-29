@@ -10,6 +10,9 @@ all: $(EXECUTABLE)
 $(EXECUTABLE): $(OBJECTS)
 	$(CC) $(OBJECTS) -o $@ $(LDFLAGS)
 
+static: $(OBJECTS)
+	$(CC) $(OBJECTS) -o $(EXECUTABLE) -static $(LDFLAGS) `curl-config --static-libs` `xml2-config --libs` -ldl -lpthread -lz -lssl -lcrypto
+
 %.o: %.c
 	$(CC) $(CFLAGS) -c $< -o $@
 
