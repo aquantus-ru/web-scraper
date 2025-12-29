@@ -7,7 +7,7 @@
 #include <ctype.h>
 
 // Forward declarations
-static void parse_html(WebPage *page, const char *html_content);
+static void parse_html(WebPage *page, const char *html_content, const char *select_tags);
 void generate_metadata(WebPage *page);
 
 // Memory struct to hold fetched data
@@ -37,7 +37,7 @@ WriteMemoryCallback(void *contents, size_t size, size_t nmemb, void *userp)
   return realsize;
 }
 
-WebPage* scrape_page(const char *url, const char *user_agent) {
+WebPage* scrape_page(const char *url, const char *user_agent, const char *select_tags) {
     CURL *curl_handle;
     CURLcode res;
 
@@ -89,7 +89,7 @@ WebPage* scrape_page(const char *url, const char *user_agent) {
     page->num_links = 0;
     page->num_images = 0;
 
-    parse_html(page, chunk.memory);
+    parse_html(page, chunk.memory, select_tags);
     generate_metadata(page);
     free(chunk.memory);
 
@@ -99,7 +99,7 @@ WebPage* scrape_page(const char *url, const char *user_agent) {
     return page;
 }
 
-static void parse_html(WebPage *page, const char *html_content) {
+static void parse_html(WebPage *page, const char *html_content, const char *select_tags) {
     htmlDocPtr doc;
     xmlXPathContextPtr context;
     xmlXPathObjectPtr result;
@@ -121,6 +121,51 @@ static void parse_html(WebPage *page, const char *html_content) {
         fprintf(stderr, "Failed to create XPath context\n");
         xmlFreeDoc(doc);
         return;
+    }
+
+    if (select_tags != NULL && strlen(select_tags) > 0) {
+        // Build XPath query for selected tags
+        // Example: //header | //p
+        char *xpath_query = malloc(strlen(select_tags) * 10 + 100); // Rough estimate
+        xpath_query[0] = '\0';
+
+        char *tags_copy = strdup(select_tags);
+        char *token = strtok(tags_copy, ",");
+        while (token) {
+            // Trim whitespace (simple approach)
+            while(isspace(*token)) token++;
+            char *end = token + strlen(token) - 1;
+            while(end > token && isspace(*end)) end--;
+            *(end+1) = 0;
+
+            if (strlen(xpath_query) > 0) {
+                strcat(xpath_query, " | ");
+            }
+            strcat(xpath_query, "//");
+            strcat(xpath_query, token);
+            token = strtok(NULL, ",");
+        }
+        free(tags_copy);
+
+        xpath_text = (xmlChar *)xpath_query;
+    } else {
+        // Clean up HTML content by removing unwanted tags
+        // This is a bit of a hack because libxml2's HTML parser is lenient, but we want to manipulate the DOM before extracting text.
+        // Remove unwanted nodes
+        const char *unwanted_xpaths[] = {
+            "//script", "//style", "//header", "//footer", "//nav", "//noscript", "//iframe", "//svg", "//path"
+        };
+
+        for (int i = 0; i < sizeof(unwanted_xpaths) / sizeof(unwanted_xpaths[0]); ++i) {
+            xmlXPathObjectPtr unwanted = xmlXPathEvalExpression((xmlChar *)unwanted_xpaths[i], context);
+            if (unwanted && !xmlXPathNodeSetIsEmpty(unwanted->nodesetval)) {
+                for (int j = 0; j < unwanted->nodesetval->nodeNr; ++j) {
+                    xmlUnlinkNode(unwanted->nodesetval->nodeTab[j]);
+                    xmlFreeNode(unwanted->nodesetval->nodeTab[j]);
+                }
+            }
+            if (unwanted) xmlXPathFreeObject(unwanted);
+        }
     }
 
     // Extract title
@@ -217,25 +262,53 @@ static void parse_html(WebPage *page, const char *html_content) {
 
     // Extract text
     result = xmlXPathEvalExpression(xpath_text, context);
-    if (!xmlXPathNodeSetIsEmpty(result->nodesetval)) {
+    if (result && !xmlXPathNodeSetIsEmpty(result->nodesetval)) {
         nodeset = result->nodesetval;
+
+        // Calculate required size
         size_t total_size = 0;
         for (int i = 0; i < nodeset->nodeNr; i++) {
-            if (nodeset->nodeTab[i]->content) {
-                total_size += xmlStrlen(nodeset->nodeTab[i]->content);
+            xmlNodePtr node = nodeset->nodeTab[i];
+            xmlChar *content = xmlNodeGetContent(node);
+            if (content) {
+                total_size += xmlStrlen(content) + 1; // +1 for newline
+                xmlFree(content);
             }
         }
+
         page->text = malloc(total_size + 1);
         if (page->text) {
             page->text[0] = '\0';
             for (int i = 0; i < nodeset->nodeNr; i++) {
-                if (nodeset->nodeTab[i]->content) {
-                    strcat(page->text, (const char *)nodeset->nodeTab[i]->content);
+                xmlNodePtr node = nodeset->nodeTab[i];
+                xmlChar *content = xmlNodeGetContent(node);
+                if (content) {
+                    // Check if content is not just whitespace
+                    int has_content = 0;
+                    for (int k = 0; k < xmlStrlen(content); k++) {
+                        if (!isspace(content[k])) {
+                            has_content = 1;
+                            break;
+                        }
+                    }
+
+                    if (has_content) {
+                        strcat(page->text, (const char *)content);
+                        strcat(page->text, "\n");
+                    }
+                    xmlFree(content);
                 }
             }
         }
+    } else {
+        // If result is empty or NULL, ensure page->text is not NULL
+        page->text = strdup("");
     }
-    xmlXPathFreeObject(result);
+    if (result) xmlXPathFreeObject(result);
+
+    if (select_tags != NULL && strlen(select_tags) > 0) {
+        free(xpath_text);
+    }
 
     xmlXPathFreeContext(context);
     xmlFreeDoc(doc);
@@ -468,9 +541,10 @@ int main(int argc, char *argv[]) {
     const char *user_agent = "Mozilla/5.0 (compatible; my-scraper/1.0)";
     const char *output_format = "text";
     const char *output_file = NULL;
+    const char *select_tags = NULL;
 
     if (argc < 2) {
-        fprintf(stderr, "Usage: %s <URL> [-ua <user_agent>] [-o <output_file>] [-format <text|csv|html>]\n", argv[0]);
+        fprintf(stderr, "Usage: %s <URL> [-ua <user_agent>] [-o <output_file>] [-format <text|csv|html>] [-select <tags>]\n", argv[0]);
         return 1;
     }
 
@@ -483,10 +557,20 @@ int main(int argc, char *argv[]) {
             output_file = argv[++i];
         } else if (strcmp(argv[i], "-format") == 0 && i + 1 < argc) {
             output_format = argv[++i];
+        } else if (strcmp(argv[i], "-select") == 0 && i + 1 < argc) {
+            select_tags = argv[++i];
         }
     }
 
-    WebPage *page = scrape_page(url, user_agent);
+    if (strcmp(user_agent, "chrome") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+    } else if (strcmp(user_agent, "firefox") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:121.0) Gecko/20100101 Firefox/121.0";
+    } else if (strcmp(user_agent, "edge") == 0) {
+        user_agent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36 Edg/120.0.0.0";
+    }
+
+    WebPage *page = scrape_page(url, user_agent, select_tags);
 
     if (page) {
         char default_filename[100];

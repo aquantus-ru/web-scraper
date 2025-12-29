@@ -26,7 +26,7 @@ typedef struct {
 } WebPage;
 
 // Function prototypes
-WebPage* scrape_page(const char *url, const char *user_agent);
+WebPage* scrape_page(const char *url, const char *user_agent, const char *select_tags);
 void generate_metadata(WebPage *page);
 void save_as_text(const WebPage *page, const char *filename);
 void save_as_csv(const WebPage *page, const char *filename);
