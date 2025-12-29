@@ -9,7 +9,7 @@ import collections
 import string
 import csv
 
-def scrape_page(url, user_agent, output_format, output_file):
+def scrape_page(url, user_agent, output_format, output_file, select_tags):
     headers = {'User-Agent': user_agent}
     s = requests.Session()
     s.mount('file://', FileAdapter())
@@ -33,25 +33,40 @@ def scrape_page(url, user_agent, output_format, output_file):
     description = tree.xpath('//meta[@name="description"]/@content')
     description = description[0] if description else "N/A"
 
-    # Extract images (before cleaning, maybe? No, cleaning shouldn't remove article images if we exclude footer/header)
-    # The C version extracts images from the whole page.
-    # But we want to exclude images in footer/header? The C version implementation extracted ALL images.
-    # The prompt says "exclude text in footer header links images".
-    # Let's clean the tree first.
+    if select_tags:
+        # Extract selected tags
+        text_parts = []
+        tags = [t.strip() for t in select_tags.split(',')]
+        xpath_query = " | ".join([f"//{tag}" for tag in tags])
+        elements = tree.xpath(xpath_query)
+        for element in elements:
+            text_parts.append(element.text_content().strip())
+        text_content = "\n".join([t for t in text_parts if t])
 
-    unwanted_tags = ["script", "style", "header", "footer", "nav", "noscript", "iframe", "svg", "path"]
-    # Also clean unwanted elements to produce clean text
-    # But wait, if we remove them from the tree, we can't extract them later?
-    # The C version cleans BEFORE extracting links/images?
-    # Let's check my C change.
-    # In C, I remove unwanted nodes, THEN extract links, images and text.
-    # So if an image is in the footer, it is GONE.
-    # This aligns with "only saves content in article or text from the page".
+        # Links and images extraction (on the full tree as per C implementation)
+        # Or should we limit to selected tags?
+        # C implementation: "xpath_links" runs on context.
+        # But if we select tags, we skip cleaning.
+        # But `xpath_links` is global `//a/@href`.
+        # So links will be extracted from everywhere. This is consistent.
 
-    # Clean tree
-    for tag in unwanted_tags:
-        for element in tree.xpath(f'//{tag}'):
-            element.drop_tree()
+    else:
+        # Clean tree
+        unwanted_tags = ["script", "style", "header", "footer", "nav", "noscript", "iframe", "svg", "path"]
+        for tag in unwanted_tags:
+            for element in tree.xpath(f'//{tag}'):
+                element.drop_tree()
+
+        # Extract text
+        # Use body text content to avoid title/head metadata
+        body = tree.xpath('//body')
+        if body:
+            text_content = body[0].text_content()
+        else:
+            text_content = tree.text_content()
+
+        # Basic whitespace cleanup
+        text_content = "\n".join([line.strip() for line in text_content.splitlines() if line.strip()])
 
     # Extract links
     links = tree.xpath('//a/@href')
@@ -62,17 +77,6 @@ def scrape_page(url, user_agent, output_format, output_file):
         src = img.get('src')
         alt = img.get('alt')
         images.append({'src': src, 'alt': alt})
-
-    # Extract text
-    # Use body text content to avoid title/head metadata
-    body = tree.xpath('//body')
-    if body:
-        text_content = body[0].text_content()
-    else:
-        text_content = tree.text_content()
-
-    # Basic whitespace cleanup
-    text_content = "\n".join([line.strip() for line in text_content.splitlines() if line.strip()])
 
     # Generate metadata (keywords)
     words = []
@@ -160,6 +164,7 @@ if __name__ == "__main__":
     parser.add_argument("-ua", "--user-agent", default="Mozilla/5.0 (compatible; my-scraper/1.0)", help="User Agent string or alias (chrome, firefox, edge)")
     parser.add_argument("-o", "--output", help="Output file")
     parser.add_argument("-format", "--format", choices=['text', 'csv', 'html'], default='text', help="Output format")
+    parser.add_argument("-select", "--select", help="Comma-separated list of tags to select")
 
     args = parser.parse_args()
 
@@ -171,4 +176,4 @@ if __name__ == "__main__":
 
     user_agent = ua_map.get(args.user_agent.lower(), args.user_agent)
 
-    scrape_page(args.url, user_agent, args.format, args.output)
+    scrape_page(args.url, user_agent, args.format, args.output, args.select)

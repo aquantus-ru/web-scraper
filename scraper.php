@@ -2,7 +2,7 @@
 
 // require 'vendor/autoload.php'; // Not using composer dependencies
 
-function scrape_page($url, $user_agent, $output_format, $output_file) {
+function scrape_page($url, $user_agent, $output_format, $output_file, $select_tags) {
     $ch = curl_init();
     curl_setopt($ch, CURLOPT_URL, $url);
     curl_setopt($ch, CURLOPT_RETURNTRANSFER, 1);
@@ -39,40 +39,73 @@ function scrape_page($url, $user_agent, $output_format, $output_file) {
     $desc_node = $xpath->query('//meta[@name="description"]/@content');
     $description = $desc_node->length > 0 ? $desc_node->item(0)->nodeValue : "N/A";
 
-    // Clean up DOM
-    $unwanted_tags = ["script", "style", "header", "footer", "nav", "noscript", "iframe", "svg", "path"];
-    foreach ($unwanted_tags as $tag) {
-        $nodes = $xpath->query("//" . $tag);
-        // iterator_to_array is needed because DOMNodeList is live
-        foreach (iterator_to_array($nodes) as $node) {
-            $node->parentNode->removeChild($node);
+    if ($select_tags) {
+        // Extract selected tags
+        $tags = explode(',', $select_tags);
+        $queries = [];
+        foreach ($tags as $tag) {
+            $queries[] = "//" . trim($tag);
         }
+        $query = implode(' | ', $queries);
+
+        $nodes = $xpath->query($query);
+        $text_parts = [];
+        foreach ($nodes as $node) {
+            $text_parts[] = trim($node->textContent);
+        }
+        $text_content = implode("\n", array_filter($text_parts));
+
+        // Extract links and images (global as per other implementations)
+        $links = [];
+        $link_nodes = $xpath->query('//a/@href');
+        foreach ($link_nodes as $node) {
+            $links[] = make_absolute($node->nodeValue, $url);
+        }
+
+        $images = [];
+        $img_nodes = $xpath->query('//img');
+        foreach ($img_nodes as $node) {
+            $src = $node->getAttribute('src');
+            $alt = $node->getAttribute('alt');
+            $images[] = ['src' => make_absolute($src, $url), 'alt' => $alt];
+        }
+
+    } else {
+        // Clean up DOM
+        $unwanted_tags = ["script", "style", "header", "footer", "nav", "noscript", "iframe", "svg", "path"];
+        foreach ($unwanted_tags as $tag) {
+            $nodes = $xpath->query("//" . $tag);
+            // iterator_to_array is needed because DOMNodeList is live
+            foreach (iterator_to_array($nodes) as $node) {
+                $node->parentNode->removeChild($node);
+            }
+        }
+
+        // Extract links
+        $links = [];
+        $link_nodes = $xpath->query('//a/@href');
+        foreach ($link_nodes as $node) {
+            $links[] = make_absolute($node->nodeValue, $url);
+        }
+
+        // Extract images
+        $images = [];
+        $img_nodes = $xpath->query('//img');
+        foreach ($img_nodes as $node) {
+            $src = $node->getAttribute('src');
+            $alt = $node->getAttribute('alt');
+            $images[] = ['src' => make_absolute($src, $url), 'alt' => $alt];
+        }
+
+        // Extract Text
+        $body = $dom->getElementsByTagName('body')->item(0);
+        $text_content = $body ? $body->textContent : "";
+
+        // Clean text
+        $lines = explode("\n", $text_content);
+        $clean_lines = array_filter(array_map('trim', $lines));
+        $text_content = implode("\n", $clean_lines);
     }
-
-    // Extract links
-    $links = [];
-    $link_nodes = $xpath->query('//a/@href');
-    foreach ($link_nodes as $node) {
-        $links[] = make_absolute($node->nodeValue, $url);
-    }
-
-    // Extract images
-    $images = [];
-    $img_nodes = $xpath->query('//img');
-    foreach ($img_nodes as $node) {
-        $src = $node->getAttribute('src');
-        $alt = $node->getAttribute('alt');
-        $images[] = ['src' => make_absolute($src, $url), 'alt' => $alt];
-    }
-
-    // Extract Text
-    $body = $dom->getElementsByTagName('body')->item(0);
-    $text_content = $body ? $body->textContent : "";
-
-    // Clean text
-    $lines = explode("\n", $text_content);
-    $clean_lines = array_filter(array_map('trim', $lines));
-    $text_content = implode("\n", $clean_lines);
 
     // Generate metadata
     $words = preg_split('/\s+/', $title . " " . $description . " " . substr($text_content, 0, 500));
@@ -179,9 +212,10 @@ $url = $argv[1] ?? null;
 $user_agent = "Mozilla/5.0 (compatible; my-scraper/1.0)";
 $output_format = "text";
 $output_file = null;
+$select_tags = null;
 
 if ($argc < 2) {
-    fprintf(STDERR, "Usage: php scraper.php <URL> [-ua <user_agent>] [-o <output_file>] [-format <text|csv|html>]\n");
+    fprintf(STDERR, "Usage: php scraper.php <URL> [-ua <user_agent>] [-o <output_file>] [-format <text|csv|html>] [-select <tags>]\n");
     exit(1);
 }
 
@@ -192,6 +226,8 @@ for ($i = 2; $i < $argc; $i++) {
         $output_file = $argv[++$i];
     } elseif ($argv[$i] == '-format' && isset($argv[$i + 1])) {
         $output_format = $argv[++$i];
+    } elseif ($argv[$i] == '-select' && isset($argv[$i + 1])) {
+        $select_tags = $argv[++$i];
     }
 }
 
@@ -205,6 +241,6 @@ if (array_key_exists(strtolower($user_agent), $ua_map)) {
     $user_agent = $ua_map[strtolower($user_agent)];
 }
 
-scrape_page($url, $user_agent, $output_format, $output_file);
+scrape_page($url, $user_agent, $output_format, $output_file, $select_tags);
 
 ?>
